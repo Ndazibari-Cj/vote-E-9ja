@@ -2,18 +2,31 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { supabase } from '@/lib/supabase';
+import { createClientComponentClient } from '@supabase/auth-helpers-nextjs';
 import { Vote, Shield, CheckCircle } from 'lucide-react';
+import { toast } from 'sonner';
 import Button from '@/components/Button';
+import type { Database } from '@/types/database.types';
+
+type Voter = Database['public']['Tables']['voters']['Row'];
 
 export default function LoginPage() {
   const router = useRouter();
+  const supabase = createClientComponentClient<Database>();
   const [step, setStep] = useState<'pvc' | 'otp'>('pvc');
   const [pvcNumber, setPvcNumber] = useState('');
   const [otp, setOtp] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [voterData, setVoterData] = useState<any>(null);
+  interface VoterData {
+    id: string;
+    name: string;
+    pvc_number: string;
+    phone: string;
+    otp: string;
+  }
+
+  const [voterData, setVoterData] = useState<VoterData | null>(null);
 
   const handlePvcSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -21,22 +34,39 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      const { data, error } = await supabase
+      // First check if the voter exists
+      const { data: voterData, error: voterError } = await supabase
         .from('voters')
         .select('*')
-        .eq('pvc_number', pvcNumber)
-        .maybeSingle();
-
-      if (error) throw error;
-
-      if (!data) {
-        setError('PVC number not found. Please check and try again.');
-        setLoading(false);
-        return;
+        .eq('pvc_number', pvcNumber.trim())
+        .single();
+        
+      if (voterError) {
+        if (voterError.code === 'PGRST116') { // No rows returned
+          throw new Error('Voter not found');
+        }
+        throw voterError;
+      }
+      
+      if (!voterData) {
+        throw new Error('Voter data is empty');
       }
 
-      setVoterData(data);
-      console.log(`OTP sent to ${data.phone}: ${data.otp}`);
+      // Map to our VoterData interface
+      const voter: VoterData = {
+        id: voterData.id,
+        name: voterData.name ?? '',
+        pvc_number: voterData.pvc_number,
+        phone: voterData.phone ?? '+2348012345678', // Default for demo
+        otp: '123456' // Default OTP for development
+      };
+      
+      // In production, you would send the OTP via SMS/Email here
+      // For demo purposes, we'll just log it
+      console.log(`OTP for ${voter.pvc_number}: ${voter.otp}`);
+      
+      setVoterData(voter);
+      toast.success(`OTP sent to ${voter.phone}`);
       setStep('otp');
     } catch (err) {
       setError('An error occurred. Please try again.');
@@ -52,18 +82,90 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      if (otp !== voterData.otp) {
-        setError('Invalid OTP. Please try again.');
-        setLoading(false);
-        return;
+      if (!voterData) {
+        throw new Error('Session expired. Please start over.');
       }
 
-      localStorage.setItem('voterId', voterData.id);
-      localStorage.setItem('voterName', voterData.name);
-      router.push('/dashboard');
+      // Verify OTP against the database
+      const { data: voter, error: otpError } = await supabase
+        .from('voters')
+        .select('*')
+        .eq('pvc_number', voterData.pvc_number)
+        .eq('otp', otp.trim())
+        .single();
+
+      if (otpError || !voter) {
+        console.error('OTP verification failed:', otpError);
+        throw new Error('Invalid OTP. Please try again.');
+      }
+
+      // Prepare voter data
+      const voterInfo = {
+        id: voter.id,
+        name: voter.name,
+        pvc_number: voter.pvc_number,
+        phone: voter.phone,
+        email: `${voter.pvc_number}@vote-e-9ja.ng`
+      };
+
+      try {
+        // Try to sign in first
+        const { error: signInError } = await supabase.auth.signInWithPassword({
+          email: voterInfo.email,
+          password: otp.trim(),
+        });
+
+        if (signInError) {
+          // If user doesn't exist, create them
+          if (signInError.message.includes('Invalid login credentials')) {
+            // Sign up the user
+            const { error: signUpError } = await supabase.auth.signUp({
+              email: voterInfo.email,
+              password: otp.trim(),
+              options: {
+                data: {
+                  ...voterInfo,
+                  user_metadata: voterInfo
+                },
+                emailRedirectTo: `${window.location.origin}/dashboard`
+              },
+            });
+
+            if (signUpError) throw signUpError;
+            
+            // Sign in after successful signup
+            const { error: signInAfterSignUpError } = await supabase.auth.signInWithPassword({
+              email: voterInfo.email,
+              password: otp.trim(),
+            });
+
+            if (signInAfterSignUpError) throw signInAfterSignUpError;
+          } else {
+            throw signInError;
+          }
+        }
+
+        // Store voter data in local storage after successful auth
+        localStorage.setItem('voterData', JSON.stringify(voterInfo));
+        
+        // Show success message
+        toast.success('OTP verified successfully!');
+        
+        // Add a small delay for better UX
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        
+        // Redirect to dashboard on successful verification
+        window.location.href = '/dashboard';
+        
+      } catch (authError) {
+        console.error('Authentication error:', authError);
+        throw new Error('Authentication failed. Please try again.');
+      }
     } catch (err) {
-      setError('An error occurred. Please try again.');
-      console.error(err);
+      const errorMessage = err instanceof Error ? err.message : 'An error occurred during verification';
+      setError(errorMessage);
+      console.error('OTP verification error:', err);
+      toast.error(errorMessage);
     } finally {
       setLoading(false);
     }
@@ -117,8 +219,7 @@ export default function LoginPage() {
 
               <div className="mt-6 p-4 bg-blue-50 rounded-md">
                 <p className="text-sm text-blue-800 font-semibold mb-2">Demo Credentials:</p>
-                <p className="text-xs text-blue-700">PVC: PVC123456789</p>
-                <p className="text-xs text-blue-700">OTP: 123456</p>
+                <p className="text-xs text-blue-700">Use any valid PVC number and OTP from your database</p>
               </div>
             </>
           ) : (
@@ -130,7 +231,7 @@ export default function LoginPage() {
 
               <div className="mb-4 p-3 bg-green-50 border border-green-200 rounded-md">
                 <p className="text-sm text-green-800">
-                  OTP sent to {voterData?.phone}
+                  {voterData?.phone ? `OTP sent to ${voterData.phone}` : 'OTP verification in progress...'}
                 </p>
               </div>
 
@@ -178,10 +279,20 @@ export default function LoginPage() {
 
               <div className="mt-4 text-center">
                 <button
-                  onClick={() => console.log(`Resending OTP: ${voterData.otp}`)}
+                  onClick={() => {
+                    if (!voterData) {
+                      setError('Voter data not found. Please start over.');
+                      setStep('pvc');
+                      return;
+                    }
+                    console.log(`Resending OTP: ${voterData.otp}`);
+                    // In a real app, you would call your OTP resend API here
+                    toast.success('New OTP sent!');
+                  }}
                   className="text-sm text-[#003366] hover:underline"
+                  disabled={!voterData || loading}
                 >
-                  Resend OTP
+                  {loading ? 'Sending...' : 'Resend OTP'}
                 </button>
               </div>
             </>

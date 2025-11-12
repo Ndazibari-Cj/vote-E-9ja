@@ -1,14 +1,15 @@
 'use client';
 
 import { useState } from 'react';
-import { Election, Candidate } from '@/lib/supabase';
+import type { Candidate, ElectionWithCandidates } from '@/types/election';
 import { X, Check } from 'lucide-react';
 import Button from './Button';
 
 interface VotingModalProps {
-  election: Election;
+  election: ElectionWithCandidates;
   onClose: () => void;
   onVote: (candidateName: string) => void;
+  isSubmitting?: boolean;
 }
 
 export default function VotingModal({ election, onClose, onVote }: VotingModalProps) {
@@ -47,7 +48,7 @@ export default function VotingModal({ election, onClose, onVote }: VotingModalPr
             <p className="text-gray-600 mb-6">Select your preferred candidate:</p>
 
             <div className="space-y-4 mb-6">
-              {election.candidates.map((candidate) => (
+{election.candidates.map((candidate: Candidate) => (
                 <div
                   key={candidate.id}
                   onClick={() => handleCandidateSelect(candidate)}
