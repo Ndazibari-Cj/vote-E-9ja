@@ -1,11 +1,12 @@
-import { Election } from '@/lib/supabase';
+import type { ElectionWithCandidates } from '@/types/election';
 import { Calendar, Users } from 'lucide-react';
 import Button from './Button';
 
 interface ElectionCardProps {
-  election: Election;
-  onVote: (election: Election) => void;
-  hasVoted?: boolean;
+  election: ElectionWithCandidates;
+  onVote: (election: ElectionWithCandidates) => void;
+  hasVoted: boolean;
+  showResults?: boolean;
 }
 
 export default function ElectionCard({ election, onVote, hasVoted }: ElectionCardProps) {
