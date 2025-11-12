@@ -1,65 +1,40 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
 
-// Ensure this route is not statically generated
 export const dynamic = 'force-dynamic';
 
-// Initialize Supabase client with service role key
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
 const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
-  }
+  auth: { autoRefreshToken: false, persistSession: false },
 });
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const { pvcNumber, otp } = body;
+    const { pvcNumber, otp } = await request.json();
+    if (!pvcNumber || !otp)
+      return NextResponse.json({ error: 'PVC number and OTP are required' }, { status: 400 });
 
-    if (!pvcNumber || !otp) {
-      return NextResponse.json(
-        { error: 'PVC number and OTP are required' },
-        { status: 400 }
-      );
-    }
-
-    // Verify OTP against your database
+    // Validate voter
     const { data: voter, error: voterError } = await supabaseAdmin
       .from('voters')
       .select('*')
-      .eq('pvc_number', pvcNumber.toString().trim())
-      .eq('otp', otp.toString().trim())
-      .single()
-      .catch((error) => {
-        console.error('Database error:', error);
-        throw error;
-      });
-
-    if (voterError || !voter) {
-      console.error('Voter not found or OTP mismatch:', voterError);
-      return NextResponse.json(
-        { error: 'Invalid OTP or PVC number' },
-        { status: 401 }
-      );
-    }
-
-    const email = `${voter.pvc_number}@vote-e-9ja.ng`;
-    const password = otp; // Using OTP as password for simplicity
-
-    // Check if user exists
-    const { data: existingUser, error: existingUserError } = await supabaseAdmin
-      .from('users')
-      .select('*')
-      .eq('email', email)
+      .eq('pvc_number', pvcNumber.trim())
+      .eq('otp', otp.trim())
       .single();
 
-    // If user doesn't exist, create them
-    if (!existingUser || existingUserError?.code === 'PGRST116') {
-      const { data: newUser, error: signUpError } = await supabaseAdmin.auth.signUp({
+    if (voterError || !voter)
+      return NextResponse.json({ error: 'Invalid OTP or PVC number' }, { status: 401 });
+
+    const email = `${voter.pvc_number}@vote-e-9ja.ng`;
+    const password = crypto.createHash('sha256').update(otp + process.env.SECRET_SALT!).digest('hex');
+
+    // Ensure user exists
+    const { data: existingUser } = await supabaseAdmin.from('users').select('*').eq('email', email).single();
+    if (!existingUser) {
+      const { error: signUpError } = await supabaseAdmin.auth.signUp({
         email,
         password,
         options: {
@@ -71,31 +46,26 @@ export async function POST(request: Request) {
           emailRedirectTo: `${process.env.NEXT_PUBLIC_SITE_URL}/dashboard`,
         },
       });
-
       if (signUpError) throw signUpError;
     }
 
-    // Sign in the user
+    // Sign in
     const { data: signInData, error: signInError } = await supabaseAdmin.auth.signInWithPassword({
       email,
       password,
     });
-
     if (signInError) throw signInError;
+
+    // Invalidate OTP
+    await supabaseAdmin.from('voters').update({ otp: null, otp_verified_at: new Date().toISOString() }).eq('pvc_number', pvcNumber);
 
     return NextResponse.json({
       success: true,
-      user: {
-        id: signInData.user?.id,
-        email: signInData.user?.email,
-        name: voter.name,
-      },
+      user: signInData.user,
+      session: signInData.session,
     });
-  } catch (error) {
-    console.error('Error in verify-otp:', error);
-    return NextResponse.json(
-      { error: 'An error occurred during authentication' },
-      { status: 500 }
-    );
+  } catch (error: any) {
+    console.error('Error in verify-otp:', { message: error.message });
+    return NextResponse.json({ error: 'Authentication failed' }, { status: 500 });
   }
 }
